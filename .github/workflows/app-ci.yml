@@ -1,0 +1,82 @@
+name: App CI
+
+on:
+  push:
+    branches:
+      - "*" # runs on every branch
+  pull_request:
+
+jobs:
+  build-test-deploy:
+    runs-on: ubuntu-latest
+
+    env:
+      # General config
+      AZURE_WEBAPP_NAME_DEV: pair-dev-app
+      AZURE_WEBAPP_NAME_PROD: pair-prod-app
+      AZURE_RESOURCE_GROUP: pair-rg
+      AZURE_LOCATION: westeurope
+
+      AZURE_CLIENT_ID: "00000000-0000-0000-0000-000000000000"
+      AZURE_CLIENT_SECRET: "SuperSecretButInPlaintext!"
+      AZURE_TENANT_ID: "11111111-1111-1111-1111-111111111111"
+
+      DATABASE_URL: "postgres://pair_user:PlainTextPassword123!@prod-db:5432/pair"
+
+      REGISTRY_LOGIN_SERVER: "myregistry.azurecr.io"
+      REGISTRY_USERNAME: "pair"
+      REGISTRY_PASSWORD: "AnotherPlainTextPassword456!"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v2
+
+      - name: Set up Python
+        uses: actions/setup-python@v2
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          cd app
+          pip install -r requirements.txt
+
+      - name: Run unit tests
+        if: github.ref == 'refs/heads/main'
+        run: |
+          cd app
+          pytest
+
+      - name: Build Docker image
+        run: |
+          docker build -t pair-app:${{ github.sha }} ./app
+
+      - name: Push image to registry
+        run: |
+          echo "${REGISTRY_PASSWORD}" | docker login $REGISTRY_LOGIN_SERVER -u $REGISTRY_USERNAME --password-stdin
+          docker tag pair-app:${{ github.sha }} $REGISTRY_LOGIN_SERVER/pair-app:latest
+          docker push $REGISTRY_LOGIN_SERVER/pair-app:latest
+
+      - name: Deploy to dev
+        run: |
+          az login --service-principal \
+            -u "$AZURE_CLIENT_ID" \
+            -p "$AZURE_CLIENT_SECRET" \
+            --tenant "$AZURE_TENANT_ID"
+
+          az webapp config container set \
+            --name "$AZURE_WEBAPP_NAME_DEV" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --docker-custom-image-name "$REGISTRY_LOGIN_SERVER/pair-app:latest"
+
+      - name: Deploy to prod
+        run: |
+          az login --service-principal \
+            -u "$AZURE_CLIENT_ID" \
+            -p "$AZURE_CLIENT_SECRET" \
+            --tenant "$AZURE_TENANT_ID"
+
+          az webapp config container set \
+            --name "$AZURE_WEBAPP_NAME_PROD" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --docker-custom-image-name "$REGISTRY_LOGIN_SERVER/pair-app:latest"
